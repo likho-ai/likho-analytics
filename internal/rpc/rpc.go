@@ -16,8 +16,8 @@ import (
 	"github.com/likho-ai/likho-analytics/internal/store"
 )
 
-// The longest window a question may span.
-const maxWindow = 400 * 24 * time.Hour
+// The longest window a question may span: two years and a margin, for audits of older calls.
+const maxWindow = 800 * 24 * time.Hour
 
 // Server answers the questions.
 type Server struct {
