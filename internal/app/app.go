@@ -95,7 +95,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	})
 
 	rpcMux := http.NewServeMux()
-	rpcMux.Handle(analyticsv1connect.NewAnalyticsServiceHandler(rpc.New(st, log)))
+	rpcMux.Handle(analyticsv1connect.NewAnalyticsServiceHandler(rpc.New(st, cfg.RetentionDays, log)))
 	health := grpchealth.NewStaticChecker(analyticsv1connect.AnalyticsServiceName)
 	rpcMux.Handle(grpchealth.NewHandler(health))
 

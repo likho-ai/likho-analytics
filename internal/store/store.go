@@ -321,11 +321,15 @@ func callsSQL(windowed bool) string {
 	GROUP BY recording_id ` + having
 }
 
+// outcomeTypes are the only events outcomesSQL reads; filtering on them first keeps the JSON of
+// every other event from being parsed.
+const outcomeTypes = `('likho.transcription.completed.v1', 'likho.transcription.failed.v1', 'likho.insights.completed.v1')`
+
 // outcomesSQL is what became of each recording, from its events.
 func outcomesSQL(windowed bool) string {
-	where := ""
+	where := "WHERE type IN " + outcomeTypes
 	if windowed {
-		where = "WHERE recording_id IN (SELECT recording_id FROM calls) AND time >= {since:DateTime64(3, 'UTC')} - INTERVAL 1 DAY"
+		where += " AND recording_id IN (SELECT recording_id FROM calls) AND time >= {since:DateTime64(3, 'UTC')} - INTERVAL 1 DAY"
 	}
 	return `SELECT recording_id,
 		uniqExactIf(id, type = 'likho.transcription.completed.v1') > 0 AS transcribed,
@@ -417,20 +421,17 @@ func (s *Store) Timeseries(ctx context.Context, ws string, w Window, f Facts, me
 	}
 	var interval string
 	var step func(time.Time) time.Time
-	var start time.Time
 	switch bucket {
 	case BucketDay:
 		interval = "INTERVAL 1 DAY"
-		local := w.Since.In(s.location)
-		start = time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, s.location)
 		step = func(t time.Time) time.Time { return t.AddDate(0, 0, 1) }
 	case BucketHour:
 		interval = "INTERVAL 1 HOUR"
-		start = w.Since.In(s.location).Truncate(time.Hour)
 		step = func(t time.Time) time.Time { return t.Add(time.Hour) }
 	default:
 		return nil, fmt.Errorf("%w: bucket %q", ErrBadRequest, bucket)
 	}
+	start := bucketStart(w.Since, s.location, bucket)
 	head, args := factsQuery(ws, w, f)
 	rows, err := s.conn.Query(ctx, head+`SELECT toStartOfInterval(call_time, `+interval+`, `+quoteString(s.location.String())+`) AS at, `+expression+`
 		FROM facts GROUP BY at ORDER BY at`, args...)
@@ -455,6 +456,17 @@ func (s *Store) Timeseries(ctx context.Context, ws string, w Window, f Facts, me
 		points = append(points, Point{At: at, Value: values[at.Unix()]})
 	}
 	return points, nil
+}
+
+// bucketStart is the start of the bucket t falls in, on the clock of location. Hours are taken
+// from the local time, not truncated on absolute time, which is off by the zone's offset in
+// zones such as Asia/Kolkata (UTC+5:30).
+func bucketStart(t time.Time, location *time.Location, bucket string) time.Time {
+	local := t.In(location)
+	if bucket == BucketHour {
+		return time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), 0, 0, 0, location)
+	}
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, location)
 }
 
 // Breakdown answers the window's calls split by one dimension, largest first.

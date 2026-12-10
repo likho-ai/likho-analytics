@@ -17,24 +17,33 @@ import (
 )
 
 // The longest window a question may span: two years and a margin, for audits of older calls.
+// A window must also start within the retention (RETENTION_DAYS), which is usually shorter.
 const maxWindow = 800 * 24 * time.Hour
 
 // Server answers the questions.
 type Server struct {
 	store *store.Store
-	log   *slog.Logger
+	// retention is how long events are kept. A window that starts earlier would count calls
+	// whose events are gone, so it is refused.
+	retention time.Duration
+	log       *slog.Logger
 }
 
 var _ analyticsv1connect.AnalyticsServiceHandler = (*Server)(nil)
 
-// New makes the server.
-func New(s *store.Store, log *slog.Logger) *Server {
-	return &Server{store: s, log: log}
+// New makes the server. retentionDays is how long the store keeps events (RETENTION_DAYS).
+func New(s *store.Store, retentionDays int, log *slog.Logger) *Server {
+	return &Server{store: s, retention: time.Duration(retentionDays) * 24 * time.Hour, log: log}
+}
+
+// check checks a question's workspace and window against what the store still holds.
+func (s *Server) check(ws string, w *analyticsv1.Window) (string, store.Window, error) {
+	return check(ws, w, time.Now().Add(-s.retention))
 }
 
 // GetOverview answers the window's totals.
 func (s *Server) GetOverview(ctx context.Context, req *connect.Request[analyticsv1.GetOverviewRequest]) (*connect.Response[analyticsv1.GetOverviewResponse], error) {
-	ws, window, err := check(req.Msg.GetWorkspaceId(), req.Msg.GetWindow())
+	ws, window, err := s.check(req.Msg.GetWorkspaceId(), req.Msg.GetWindow())
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +60,7 @@ func (s *Server) GetOverview(ctx context.Context, req *connect.Request[analytics
 
 // GetTimeseries answers one metric per bucket.
 func (s *Server) GetTimeseries(ctx context.Context, req *connect.Request[analyticsv1.GetTimeseriesRequest]) (*connect.Response[analyticsv1.GetTimeseriesResponse], error) {
-	ws, window, err := check(req.Msg.GetWorkspaceId(), req.Msg.GetWindow())
+	ws, window, err := s.check(req.Msg.GetWorkspaceId(), req.Msg.GetWindow())
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +98,7 @@ func (s *Server) GetTimeseries(ctx context.Context, req *connect.Request[analyti
 
 // GetBreakdown answers the window's calls by one dimension.
 func (s *Server) GetBreakdown(ctx context.Context, req *connect.Request[analyticsv1.GetBreakdownRequest]) (*connect.Response[analyticsv1.GetBreakdownResponse], error) {
-	ws, window, err := check(req.Msg.GetWorkspaceId(), req.Msg.GetWindow())
+	ws, window, err := s.check(req.Msg.GetWorkspaceId(), req.Msg.GetWindow())
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +136,7 @@ func (s *Server) GetBreakdown(ctx context.Context, req *connect.Request[analytic
 
 // ListCalls answers one page of the window's calls, in the order asked for.
 func (s *Server) ListCalls(ctx context.Context, req *connect.Request[analyticsv1.ListCallsRequest]) (*connect.Response[analyticsv1.ListCallsResponse], error) {
-	ws, window, err := check(req.Msg.GetWorkspaceId(), req.Msg.GetWindow())
+	ws, window, err := s.check(req.Msg.GetWorkspaceId(), req.Msg.GetWindow())
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +170,9 @@ var sortNames = map[analyticsv1.SortBy]string{
 	analyticsv1.SortBy_SORT_BY_SENTIMENT:   "sentiment",
 }
 
-func check(ws string, w *analyticsv1.Window) (string, store.Window, error) {
+// check checks a question's workspace and window; oldest is the earliest moment the store
+// still holds events for.
+func check(ws string, w *analyticsv1.Window, oldest time.Time) (string, store.Window, error) {
 	if ws == "" {
 		return "", store.Window{}, connect.NewError(connect.CodeInvalidArgument, errors.New("workspace_id is required"))
 	}
@@ -174,6 +185,10 @@ func check(ws string, w *analyticsv1.Window) (string, store.Window, error) {
 	}
 	if window.Until.Sub(window.Since) > maxWindow {
 		return "", store.Window{}, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("a window spans at most %d days", int(maxWindow.Hours()/24)))
+	}
+	if window.Since.Before(oldest) {
+		return "", store.Window{}, connect.NewError(connect.CodeInvalidArgument,
+			fmt.Errorf("since must not be before %s: older events are no longer kept", oldest.UTC().Format(time.RFC3339)))
 	}
 	return ws, window, nil
 }
