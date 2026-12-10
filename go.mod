@@ -54,3 +54,6 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260928230214-8a89bd6388cc // indirect
 	google.golang.org/grpc v1.83.2 // indirect
 )
+
+// Until likho-contracts releases ListCalls and the paged breakdown: the local checkout.
+replace github.com/likho-ai/likho-contracts/packages/go => ../likho-contracts/packages/go

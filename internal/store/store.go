@@ -292,7 +292,7 @@ const (
 // ErrBadRequest means the question itself was wrong (a dimension or metric that does not exist).
 var ErrBadRequest = errors.New("bad request")
 
-const factColumns = `c.recording_id AS recording_id, c.workspace_id AS workspace_id, c.source AS source,
+const factColumns = `c.recording_id AS recording_id, c.workspace_id AS workspace_id, c.source AS source, c.name AS name,
 	c.campaign AS campaign, c.agent AS agent, c.disposition AS disposition, c.call_time AS call_time,
 	o.transcribed AS transcribed, o.audio_seconds AS audio_seconds, o.elapsed_seconds AS elapsed_seconds,
 	o.language AS language, (o.ever_failed AND NOT o.transcribed) AS failed,
@@ -311,6 +311,7 @@ func callsSQL(windowed bool) string {
 	return `SELECT recording_id,
 		argMax(workspace_id, updated_at) AS workspace_id,
 		argMax(source, updated_at) AS source,
+		argMax(name, updated_at) AS name,
 		argMax(campaign, updated_at) AS campaign,
 		argMax(agent, updated_at) AS agent,
 		argMax(disposition, updated_at) AS disposition,
@@ -457,35 +458,124 @@ func (s *Store) Timeseries(ctx context.Context, ws string, w Window, f Facts, me
 }
 
 // Breakdown answers the window's calls split by one dimension, largest first.
-func (s *Store) Breakdown(ctx context.Context, ws string, w Window, f Facts, by string, limit int) ([]Row, error) {
+func (s *Store) Breakdown(ctx context.Context, ws string, w Window, f Facts, by string, page Page) ([]Row, uint64, error) {
 	expression, ok := dimensionSQL[by]
 	if !ok {
-		return nil, fmt.Errorf("%w: dimension %q", ErrBadRequest, by)
+		return nil, 0, fmt.Errorf("%w: dimension %q", ErrBadRequest, by)
 	}
-	if limit <= 0 {
-		limit = 50
+	order, ok := breakdownOrder[page.Sort]
+	if !ok {
+		return nil, 0, fmt.Errorf("%w: a breakdown is not sorted by %q", ErrBadRequest, page.Sort)
 	}
-	limit = min(limit, 500)
+	limit, offset := page.bounds()
 	head, args := factsQuery(ws, w, f)
-	args = append(args, clickhouse.Named("limit", fmt.Sprint(limit)))
-	rows, err := s.conn.Query(ctx, head+`SELECT `+expression+` AS key, count() AS calls, countIf(transcribed),
-		sumIf(audio_seconds, transcribed) / 60, countIf(analysed),
-		if(countIf(analysed AND score IS NOT NULL) = 0, 0, avgIf(score, analysed AND score IS NOT NULL)),
-		countIf(analysed AND sentiment = 'negative')
-		FROM facts GROUP BY key ORDER BY calls DESC, key LIMIT {limit:UInt32}`, args...)
+	args = append(args, clickhouse.Named("limit", fmt.Sprint(limit)), clickhouse.Named("offset", fmt.Sprint(offset)))
+	var total uint64
+	if err := s.conn.QueryRow(ctx, head+`SELECT uniqExact(`+expression+`) FROM facts`, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("clickhouse: breakdown total: %w", err)
+	}
+	// The sums carry names of their own: in a SELECT an alias shadows the column of the same name.
+	rows, err := s.conn.Query(ctx, head+`SELECT `+expression+` AS key, count() AS n_calls, countIf(transcribed) AS n_transcribed,
+		sumIf(audio_seconds, transcribed) / 60 AS n_minutes, countIf(analysed) AS n_analysed,
+		countIf(analysed AND score IS NOT NULL) AS n_scored,
+		if(n_scored = 0, 0, avgIf(score, analysed AND score IS NOT NULL)) AS mean_score,
+		countIf(analysed AND sentiment = 'negative') AS n_negative
+		FROM facts GROUP BY key ORDER BY `+order+` `+direction(page.Ascending)+`, key
+		LIMIT {limit:UInt32} OFFSET {offset:UInt32}`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("clickhouse: breakdown: %w", err)
+		return nil, 0, fmt.Errorf("clickhouse: breakdown: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []Row
 	for rows.Next() {
 		var r Row
-		if err := rows.Scan(&r.Key, &r.Calls, &r.Transcribed, &r.Minutes, &r.Analysed, &r.Score, &r.Negative); err != nil {
-			return nil, fmt.Errorf("clickhouse: breakdown: %w", err)
+		var scored uint64
+		if err := rows.Scan(&r.Key, &r.Calls, &r.Transcribed, &r.Minutes, &r.Analysed, &scored, &r.Score, &r.Negative); err != nil {
+			return nil, 0, fmt.Errorf("clickhouse: breakdown: %w", err)
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
+}
+
+// Page is which part of a list to answer, and in what order. Sort is a name from
+// breakdownOrder or callOrder; empty is the list's natural order.
+type Page struct {
+	Limit     int
+	Offset    int
+	Sort      string
+	Ascending bool
+}
+
+func (p Page) bounds() (limit, offset int) {
+	limit = p.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	return min(limit, 500), max(p.Offset, 0)
+}
+
+func direction(ascending bool) string {
+	if ascending {
+		return "ASC"
+	}
+	return "DESC"
+}
+
+// breakdownOrder is what a breakdown can be sorted by. Rows without a score sort last either way.
+var breakdownOrder = map[string]string{
+	"":         "n_calls",
+	"key":      "key",
+	"calls":    "n_calls",
+	"minutes":  "n_minutes",
+	"analysed": "n_analysed",
+	"score":    "n_scored = 0 ASC, mean_score",
+	"negative": "n_negative",
+}
+
+// callOrder is what a list of calls can be sorted by. Each is NULL when the call has no such
+// value, and NULLs come last whichever the direction.
+var callOrder = map[string]string{
+	"":          "call_time",
+	"call_time": "call_time",
+	"name":      "nullIf(lower(name), '')",
+	"agent":     "nullIf(lower(agent), '')",
+	"campaign":  "nullIf(lower(campaign), '')",
+	"minutes":   "if(transcribed, audio_seconds, NULL)",
+	"score":     "if(analysed AND score IS NOT NULL, score, NULL)",
+	// From the worst mood to the best when ascending.
+	"sentiment": "if(analysed, multiIf(sentiment = 'negative', 1, sentiment = 'mixed', 2, sentiment = 'neutral', 3, sentiment = 'positive', 4, NULL), NULL)",
+}
+
+// Calls answers one page of the window's calls (their recording ids), in order, and how many there are.
+func (s *Store) Calls(ctx context.Context, ws string, w Window, f Facts, page Page) ([]string, uint64, error) {
+	order, ok := callOrder[page.Sort]
+	if !ok {
+		return nil, 0, fmt.Errorf("%w: calls are not sorted by %q", ErrBadRequest, page.Sort)
+	}
+	limit, offset := page.bounds()
+	head, args := factsQuery(ws, w, f)
+	args = append(args, clickhouse.Named("limit", fmt.Sprint(limit)), clickhouse.Named("offset", fmt.Sprint(offset)))
+	var total uint64
+	if err := s.conn.QueryRow(ctx, head+`SELECT count() FROM facts`, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("clickhouse: calls total: %w", err)
+	}
+	rows, err := s.conn.Query(ctx, head+`SELECT recording_id FROM facts
+		ORDER BY `+order+` `+direction(page.Ascending)+` NULLS LAST, call_time DESC, recording_id
+		LIMIT {limit:UInt32} OFFSET {offset:UInt32}`, args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("clickhouse: calls: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, 0, fmt.Errorf("clickhouse: calls: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, total, rows.Err()
 }
 
 func quoteIdentifier(name string) string {

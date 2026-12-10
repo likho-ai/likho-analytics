@@ -178,6 +178,46 @@ func TestTheNumbersBehindTheCalls(t *testing.T) {
 		t.Fatalf("breakdown by language: %v %v", languages, err)
 	}
 
+	// A breakdown pages and sorts on the server: by name A to Z, one row a page, with the total.
+	paged, err := r.client.GetBreakdown(ctx, connect.NewRequest(&analyticsv1.GetBreakdownRequest{
+		WorkspaceId: ws, Window: window(since, until), By: analyticsv1.Dimension_DIMENSION_AGENT,
+		Sort: analyticsv1.SortBy_SORT_BY_KEY, Ascending: true, Limit: 1, Offset: 1,
+	}))
+	if err != nil || paged.Msg.GetTotal() != 2 || len(paged.Msg.GetRows()) != 1 || paged.Msg.GetRows()[0].GetKey() != "ravi" {
+		t.Fatalf("paged breakdown: %v %v", paged, err)
+	}
+	// By score: the scored agent first whichever the direction; the unscored one last.
+	for _, ascending := range []bool{false, true} {
+		byScore, err := r.client.GetBreakdown(ctx, connect.NewRequest(&analyticsv1.GetBreakdownRequest{
+			WorkspaceId: ws, Window: window(since, until), By: analyticsv1.Dimension_DIMENSION_AGENT,
+			Sort: analyticsv1.SortBy_SORT_BY_SCORE, Ascending: ascending,
+		}))
+		if err != nil || len(byScore.Msg.GetRows()) != 2 || byScore.Msg.GetRows()[0].GetKey() != "asha" {
+			t.Fatalf("breakdown by score (ascending %v): %v %v", ascending, byScore, err)
+		}
+	}
+	if _, err := r.client.GetBreakdown(ctx, connect.NewRequest(&analyticsv1.GetBreakdownRequest{
+		WorkspaceId: ws, Window: window(since, until), By: analyticsv1.Dimension_DIMENSION_AGENT, Sort: analyticsv1.SortBy_SORT_BY_CALL_TIME,
+	})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("a breakdown by call time: %v", err)
+	}
+
+	// The calls themselves, a page at a time: the analysed one first by score, the rest after.
+	calls, err := r.client.ListCalls(ctx, connect.NewRequest(&analyticsv1.ListCallsRequest{
+		WorkspaceId: ws, Window: window(since, until), Sort: analyticsv1.SortBy_SORT_BY_SCORE, Limit: 2,
+	}))
+	if err != nil || calls.Msg.GetTotal() != 3 || len(calls.Msg.GetRecordingIds()) != 2 || calls.Msg.GetRecordingIds()[0] != a {
+		t.Fatalf("calls by score: %v %v", calls, err)
+	}
+	byName, err := r.client.ListCalls(ctx, connect.NewRequest(&analyticsv1.ListCallsRequest{
+		WorkspaceId: ws, Window: window(since, until), Facts: &analyticsv1.Facts{Agent: "asha"},
+		Sort: analyticsv1.SortBy_SORT_BY_NAME, Ascending: true, Offset: 1,
+	}))
+	first, second := min(a, b), max(a, b)
+	if err != nil || byName.Msg.GetTotal() != 2 || fmt.Sprint(byName.Msg.GetRecordingIds()) != fmt.Sprint([]string{second}) {
+		t.Fatalf("asha's calls by name, second page of one (%s, %s): %v %v", first, second, byName, err)
+	}
+
 	// A deleted recording leaves the numbers.
 	publish("likho.recording.deleted", "likho.recording.deleted.v1", c, map[string]any{})
 	after := waitForCalls(t, r.client, ws, window(since, until), 2)
