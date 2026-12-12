@@ -16,8 +16,8 @@ import (
 	"github.com/likho-ai/likho-analytics/internal/store"
 )
 
-// The longest window a question may span.
-const maxWindow = 400 * 24 * time.Hour
+// The longest window a question may span: two years and a margin, for audits of older calls.
+const maxWindow = 800 * 24 * time.Hour
 
 // Server answers the questions.
 type Server struct {
@@ -104,7 +104,14 @@ func (s *Server) GetBreakdown(ctx context.Context, req *connect.Request[analytic
 	if !ok {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("a dimension is required"))
 	}
-	rows, err := s.store.Breakdown(ctx, ws, window, facts(req.Msg.GetFacts()), by, int(req.Msg.GetLimit()))
+	sort, ok := sortNames[req.Msg.GetSort()]
+	if !ok {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("unknown sort"))
+	}
+	page := store.Page{
+		Limit: int(req.Msg.GetLimit()), Offset: int(req.Msg.GetOffset()), Sort: sort, Ascending: req.Msg.GetAscending(),
+	}
+	rows, total, err := s.store.Breakdown(ctx, ws, window, facts(req.Msg.GetFacts()), by, page)
 	if err != nil {
 		return nil, failed(err)
 	}
@@ -115,7 +122,43 @@ func (s *Server) GetBreakdown(ctx context.Context, req *connect.Request[analytic
 			Analysed: r.Analysed, Score: r.Score, Negative: r.Negative,
 		})
 	}
-	return connect.NewResponse(&analyticsv1.GetBreakdownResponse{Rows: out}), nil
+	return connect.NewResponse(&analyticsv1.GetBreakdownResponse{Rows: out, Total: total}), nil
+}
+
+// ListCalls answers one page of the window's calls, in the order asked for.
+func (s *Server) ListCalls(ctx context.Context, req *connect.Request[analyticsv1.ListCallsRequest]) (*connect.Response[analyticsv1.ListCallsResponse], error) {
+	ws, window, err := check(req.Msg.GetWorkspaceId(), req.Msg.GetWindow())
+	if err != nil {
+		return nil, err
+	}
+	sort, ok := sortNames[req.Msg.GetSort()]
+	if !ok {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("unknown sort"))
+	}
+	page := store.Page{
+		Limit: int(req.Msg.GetLimit()), Offset: int(req.Msg.GetOffset()), Sort: sort, Ascending: req.Msg.GetAscending(),
+	}
+	ids, total, err := s.store.Calls(ctx, ws, window, facts(req.Msg.GetFacts()), page)
+	if err != nil {
+		return nil, failed(err)
+	}
+	return connect.NewResponse(&analyticsv1.ListCallsResponse{RecordingIds: ids, Total: total}), nil
+}
+
+// sortNames maps the contract's orders to the store's; the store says which apply to what.
+var sortNames = map[analyticsv1.SortBy]string{
+	analyticsv1.SortBy_SORT_BY_UNSPECIFIED: "",
+	analyticsv1.SortBy_SORT_BY_KEY:         "key",
+	analyticsv1.SortBy_SORT_BY_CALLS:       "calls",
+	analyticsv1.SortBy_SORT_BY_MINUTES:     "minutes",
+	analyticsv1.SortBy_SORT_BY_ANALYSED:    "analysed",
+	analyticsv1.SortBy_SORT_BY_SCORE:       "score",
+	analyticsv1.SortBy_SORT_BY_NEGATIVE:    "negative",
+	analyticsv1.SortBy_SORT_BY_CALL_TIME:   "call_time",
+	analyticsv1.SortBy_SORT_BY_NAME:        "name",
+	analyticsv1.SortBy_SORT_BY_AGENT:       "agent",
+	analyticsv1.SortBy_SORT_BY_CAMPAIGN:    "campaign",
+	analyticsv1.SortBy_SORT_BY_SENTIMENT:   "sentiment",
 }
 
 func check(ws string, w *analyticsv1.Window) (string, store.Window, error) {

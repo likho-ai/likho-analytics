@@ -6,7 +6,7 @@ require (
 	connectrpc.com/connect v1.21.0
 	connectrpc.com/grpchealth v1.5.0
 	github.com/ClickHouse/clickhouse-go/v2 v2.48.0
-	github.com/likho-ai/likho-contracts/packages/go v0.12.0
+	github.com/likho-ai/likho-contracts/packages/go v0.15.0-rc.1
 	github.com/nats-io/nats.go v1.54.0
 	github.com/prometheus/client_golang v1.24.1
 	go.opentelemetry.io/otel v1.47.0

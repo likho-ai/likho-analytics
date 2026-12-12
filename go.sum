@@ -37,6 +37,8 @@ github.com/kylelemons/godebug v1.1.0 h1:RPNrshWIDI6G2gRW9EHilWtl7Z6Sb1BR0xunSBf0
 github.com/kylelemons/godebug v1.1.0/go.mod h1:9/0rRGxNHcop5bhtWyNeEfOS8JIWk580+fNqagV/RAw=
 github.com/likho-ai/likho-contracts/packages/go v0.12.0 h1:2TTl2CpTDLtMd4oz3sMlusE4AIxhPLbjtPNg2+AMP3s=
 github.com/likho-ai/likho-contracts/packages/go v0.12.0/go.mod h1:3xMnj+i3eZRGLfabnkxolTn5Vy8rCL3Rs9AZYgGIycw=
+github.com/likho-ai/likho-contracts/packages/go v0.15.0-rc.1 h1:86OK8STdmRZMCz9t3gQDVe2LtbfK6vwhyHm+f6W25YE=
+github.com/likho-ai/likho-contracts/packages/go v0.15.0-rc.1/go.mod h1:3xMnj+i3eZRGLfabnkxolTn5Vy8rCL3Rs9AZYgGIycw=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 h1:C3w9PqII01/Oq1c1nUAm88MOHcQC9l5mIlSMApZMrHA=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8mK8HuQTcFwEeznm/DIxMOiR9yIdICNftLE1DvQ=
 github.com/nats-io/nats.go v1.54.0 h1:vsXoOxjHp/GmPUN+EcI7uOf/uB+iAP+kEsAFNQN0yzA=
